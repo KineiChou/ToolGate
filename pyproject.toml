@@ -49,6 +49,7 @@ packages = ["src/toolgate"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
 markers = [
     "unit: fast isolated unit tests for guards, scanners, and auth",
@@ -73,6 +74,9 @@ src = ["src", "tests", "mock_tools"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "RUF"]
 ignore = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["toolgate", "mock_tools"]
 
 [tool.mypy]
 python_version = "3.12"
