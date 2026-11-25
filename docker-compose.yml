@@ -1,0 +1,72 @@
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env.example
+        required: true
+    environment:
+      OPA_URL: http://opa:8181
+      DATABASE_URL: postgresql+asyncpg://toolgate_writer:change-me-writer@postgres:5432/toolgate
+      AUDIT_DATABASE_URL: postgresql+asyncpg://toolgate_auditor:change-me-auditor@postgres:5432/toolgate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_started
+    networks:
+      - agent_net
+      - internal_net
+
+  opa:
+    image: openpolicyagent/opa:latest
+    command:
+      - "run"
+      - "--server"
+      - "--addr=0.0.0.0:8181"
+      - "/policies/toolgate"
+    volumes:
+      - ./policies:/policies:ro
+    networks:
+      - internal_net
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: toolgate
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d toolgate"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal_net
+
+  mock-tools:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uv", "run", "--no-dev", "uvicorn", "mock_tools.app:app", "--host", "0.0.0.0", "--port", "9000"]
+    volumes:
+      - ./mock_tools:/app/mock_tools:ro
+    networks:
+      - internal_net
+
+networks:
+  # Agents / orchestrators reach only ToolGate; direct routes to OPA, DB, and tools are isolated (Threat T7).
+  agent_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  pgdata:

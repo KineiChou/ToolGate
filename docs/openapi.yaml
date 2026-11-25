@@ -1,0 +1,402 @@
+openapi: 3.1.0
+info:
+  title: ToolGate API
+  version: 0.1.0
+  description: >
+    Security gateway for LLM agent tool calls. Agents invoke tools through
+    ToolGate; every call is validated by deterministic guards and OPA/Rego
+    policy, then recorded in PostgreSQL. Any gateway, policy, or database
+    error results in a deny (fail closed).
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: proxy
+    description: Tool calls from agents
+  - name: audit
+    description: Decision records for incident investigation
+  - name: admin
+    description: Health and operator endpoints
+
+security:
+  - AgentKey: []
+
+paths:
+  /v1/tools/{server}/{tool}/invoke:
+    post:
+      tags: [proxy]
+      summary: Invoke a registered HTTP tool through the gateway
+      operationId: invokeTool
+      parameters:
+        - $ref: '#/components/parameters/Server'
+        - $ref: '#/components/parameters/Tool'
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvokeRequest'
+      responses:
+        '200':
+          description: Allowed (or redacted); tool result returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvokeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Denied by policy or session binding violation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+        '409':
+          description: Idempotency-Key reused with different arguments (rule R-IDEMP-01)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Quota exceeded (rule R-QUOTA-01)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+        '502':
+          $ref: '#/components/responses/ToolError'
+        '503':
+          $ref: '#/components/responses/FailClosed'
+
+  /mcp/{server}:
+    post:
+      tags: [proxy]
+      summary: MCP Streamable HTTP endpoint (JSON-RPC 2.0, Planned v0.2)
+      description: >
+        Proxies MCP messages to a specific registered MCP server. `tools/call`
+        requests are evaluated by policy; a deny returns JSON-RPC error code
+        -32001 with the explainable Decision object in `error.data`. `tools/list`
+        responses are filtered to tools permitted for the agent's role.
+      operationId: mcpMessage
+      parameters:
+        - $ref: '#/components/parameters/Server'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: JSON-RPC 2.0 request
+      responses:
+        '200':
+          description: JSON-RPC response or SSE stream
+          content:
+            application/json:
+              schema:
+                type: object
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/FailClosed'
+
+  /v1/audit/decisions:
+    get:
+      tags: [audit]
+      summary: Query decision records
+      operationId: listDecisions
+      security:
+        - AuditKey: []
+      parameters:
+        - { name: session_id, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: tool, in: query, schema: { type: string }, description: 'server.name' }
+        - { name: decision, in: query, schema: { $ref: '#/components/schemas/DecisionType' } }
+        - { name: rule_id, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, minimum: 1, maximum: 1000 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Matching records, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditRecord'
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/audit/decisions/{audit_id}:
+    get:
+      tags: [audit]
+      summary: Get one decision record by UUIDv7 audit_id
+      operationId: getDecision
+      security:
+        - AuditKey: []
+      parameters:
+        - { name: audit_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The audit record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditRecord'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Record not found
+
+  /v1/audit/verify:
+    post:
+      tags: [audit]
+      summary: Verify per-partition audit hash chain (Planned v0.2)
+      operationId: verifyChain
+      security:
+        - AuditKey: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, checked]
+                properties:
+                  ok: { type: boolean }
+                  checked: { type: integer }
+                  first_broken_id: { type: [string, 'null'], format: uuid }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/admin/policies/reload:
+    post:
+      tags: [admin]
+      summary: Validate and hot-reload the policy bundle (Planned v0.2)
+      description: Compiles the Rego bundle and runs its test suite; on failure the active bundle remains unchanged.
+      operationId: reloadPolicies
+      security:
+        - AdminKey: []
+      responses:
+        '200':
+          description: New bundle active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy_version, loaded_at]
+                properties:
+                  policy_version: { type: string, description: Git SHA or bundle version }
+                  loaded_at: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Bundle failed validation or tests; previous bundle retained
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /healthz:
+    get:
+      tags: [admin]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200': { description: Process is up }
+
+  /readyz:
+    get:
+      tags: [admin]
+      summary: Readiness probe (OPA sidecar and PostgreSQL reachable)
+      security: []
+      responses:
+        '200': { description: Ready to serve }
+        '503': { description: Dependency unavailable; calls fail closed }
+
+components:
+  securitySchemes:
+    AgentKey:
+      type: apiKey
+      in: header
+      name: X-ToolGate-Key
+      description: Per-agent key mapped to agent identity and role.
+    AuditKey:
+      type: apiKey
+      in: header
+      name: X-ToolGate-Audit-Key
+      description: Read-only investigator key.
+    AdminKey:
+      type: apiKey
+      in: header
+      name: X-ToolGate-Admin-Key
+      description: Operator key for policy administration.
+
+  parameters:
+    Server:
+      { name: server, in: path, required: true, schema: { type: string }, example: crm }
+    Tool:
+      { name: tool, in: path, required: true, schema: { type: string }, example: get_customer }
+    SessionId:
+      name: X-Session-Id
+      in: header
+      required: true
+      description: Orchestrator-injected session identifier bound to agent_id for taint tracking and quotas.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Retries with the same key and identical args_hash return the original decision without re-execution; mismatched args return 409.
+      schema: { type: string }
+
+  schemas:
+    DecisionType:
+      type: string
+      enum: [allow, redact, deny]
+
+    Decision:
+      type: object
+      required: [decision, rule_id, reason, policy_version, audit_id]
+      properties:
+        decision: { $ref: '#/components/schemas/DecisionType' }
+        rule_id: { type: string, example: R-TAINT-01 }
+        reason: { type: string, example: 'session holds pii; http_post has egress' }
+        matched_path: { type: [string, 'null'], example: args.body }
+        policy_version: { type: string, example: v0.1.0 }
+        audit_id: { type: string, format: uuid, description: Gateway-generated UUIDv7 }
+
+    Finding:
+      type: object
+      description: Finding type and location only; raw values are never returned or stored.
+      required: [type, path]
+      properties:
+        type:
+          type: string
+          enum: [email, phone, address, credit_card, secret, injection_pattern]
+        path: { type: string, example: args.body }
+
+    InvokeRequest:
+      type: object
+      required: [args]
+      properties:
+        args:
+          type: object
+          additionalProperties: true
+
+    InvokeResponse:
+      type: object
+      required: [result, decision]
+      properties:
+        result:
+          description: Tool output, with sensitive spans masked when redacted.
+        decision: { $ref: '#/components/schemas/Decision' }
+        output_findings:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        session_taint:
+          type: array
+          items: { type: string }
+          example: [pii]
+
+    DenyResponse:
+      type: object
+      required: [error, decision]
+      properties:
+        error: { type: string, example: denied_by_policy }
+        decision: { $ref: '#/components/schemas/Decision' }
+
+    AuditRecord:
+      type: object
+      required: [audit_id, ts, session_id, agent_id, tool, decision, rule_id, reason, policy_version]
+      properties:
+        audit_id: { type: string, format: uuid }
+        ts: { type: string, format: date-time }
+        session_id: { type: string }
+        agent_id: { type: string }
+        tool: { type: string }
+        decision: { $ref: '#/components/schemas/DecisionType' }
+        rule_id: { type: string }
+        reason: { type: string }
+        matched_path: { type: [string, 'null'] }
+        policy_version: { type: string }
+        args_hash: { type: string, description: Hex HMAC-SHA256 of canonical args }
+        args_redacted: { type: [object, 'null'], additionalProperties: true }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        taint_after:
+          type: array
+          items: { type: string }
+        latency_us: { type: integer }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        detail: { type: string }
+
+  responses:
+    BadRequest:
+      description: Malformed request body, headers, or query parameters
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing, unknown, or revoked API key
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Valid API key without permission for this endpoint
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ToolError:
+      description: Downstream tool failed after the call was allowed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    FailClosed:
+      description: Gateway could not decide (scanner, OPA, or database error); call denied
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

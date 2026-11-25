@@ -1,0 +1,37 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Testing, coverage & static analysis
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# Benchmarks & local artifacts
+benchmarks/results/
+*.log
+
+# OS & editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
