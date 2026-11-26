@@ -1,0 +1,46 @@
+"""Gateway configuration loaded from environment variables."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class GatewaySettings(BaseSettings):
+    """Runtime settings for the ToolGate HTTP reverse proxy."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    toolgate_env: Literal["development", "test", "production"] = Field(
+        default="development",
+        validation_alias="TOOLGATE_ENV",
+    )
+    toolgate_host: str = Field(default="0.0.0.0", validation_alias="TOOLGATE_HOST")  # noqa: S104
+    toolgate_port: int = Field(default=8080, ge=1, le=65535, validation_alias="TOOLGATE_PORT")
+    policy_version: str = Field(default="v0.1.0", min_length=1, validation_alias="POLICY_VERSION")
+
+    database_url: str = Field(
+        default="postgresql+asyncpg://toolgate_writer:change-me-writer@localhost:5432/toolgate",
+        min_length=1,
+        validation_alias="DATABASE_URL",
+    )
+    db_pool_size: int = Field(default=5, ge=1, le=100, validation_alias="DB_POOL_SIZE")
+    db_max_overflow: int = Field(default=10, ge=0, le=100, validation_alias="DB_MAX_OVERFLOW")
+
+    downstream_gateway_credential: str = Field(
+        default="dev-gateway-to-tool-secret",
+        min_length=1,
+        validation_alias="DOWNSTREAM_GATEWAY_CREDENTIAL",
+    )
+    downstream_default_timeout_ms: int = Field(
+        default=5000,
+        ge=50,
+        le=60000,
+        validation_alias="DOWNSTREAM_DEFAULT_TIMEOUT_MS",
+    )
