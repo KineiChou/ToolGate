@@ -1,0 +1,79 @@
+"""Dependency container and FastAPI request dependency helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import cast
+
+from fastapi import Request
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from toolgate.auth import (
+    Authenticator,
+    PostgresApiKeyAuthenticator,
+    PostgresSessionBindingStore,
+    SessionBindingStore,
+)
+from toolgate.config import GatewaySettings
+from toolgate.db import check_db_ready, create_db_engine
+from toolgate.policy import PolicyEvaluator, PostgresRoleEvaluator
+from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
+
+
+@dataclass(slots=True)
+class GatewayComponents:
+    """Assembled runtime components for the ToolGate HTTP proxy."""
+
+    settings: GatewaySettings
+    authenticator: Authenticator
+    session_bindings: SessionBindingStore
+    tool_store: ToolStore
+    policy_evaluator: PolicyEvaluator
+    forwarder: HttpToolForwarder
+    db_engine: AsyncEngine | None = None
+    db_ready_probe: Callable[[], Awaitable[bool]] | None = None
+
+    async def check_ready(self) -> bool:
+        """Verify PostgreSQL and policy backend readiness."""
+        if self.db_ready_probe is not None:
+            if not await self.db_ready_probe():
+                return False
+        elif self.db_engine is not None and not await check_db_ready(self.db_engine):
+            return False
+
+        return await self.policy_evaluator.check_ready()
+
+    async def aclose(self) -> None:
+        """Release owned HTTP client and PostgreSQL connection pool resources."""
+        await self.forwarder.aclose()
+        if self.db_engine is not None:
+            await self.db_engine.dispose()
+
+
+def build_default_components(settings: GatewaySettings) -> GatewayComponents:
+    """Construct PostgreSQL-backed GatewayComponents from runtime settings."""
+    engine = create_db_engine(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
+    return GatewayComponents(
+        settings=settings,
+        authenticator=PostgresApiKeyAuthenticator(engine),
+        session_bindings=PostgresSessionBindingStore(engine),
+        tool_store=PostgresToolStore(engine),
+        policy_evaluator=PostgresRoleEvaluator(
+            engine,
+            policy_version=settings.policy_version,
+        ),
+        forwarder=HttpToolForwarder(
+            gateway_credential=settings.downstream_gateway_credential,
+        ),
+        db_engine=engine,
+    )
+
+
+def get_components(request: Request) -> GatewayComponents:
+    """Retrieve GatewayComponents from FastAPI app.state."""
+    return cast(GatewayComponents, request.app.state.components)
