@@ -27,18 +27,17 @@ from benchmarks.catalog import (
     AGENT_KEYS,
     SUITE_AGENT_ID,
     build_agent_records,
-    build_role_allowlists,
     build_tool_definitions,
 )
+from benchmarks.opa_bridge import OpaReplRunner, create_opa_bridge_app
 from mock_tools.agentdojo_env import AgentDojoRuntimeManager
 from mock_tools.app import create_mock_tools_app
 from toolgate.api import GatewayComponents, create_app
 from toolgate.auth import AgentKeyRecord, AgentPrincipal, hash_api_key, validate_session_id
 from toolgate.config import GatewaySettings
 from toolgate.exceptions import AuthenticationError, SessionBindingViolationError
-from toolgate.policy import PolicyEvaluator, PolicyInput
+from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, ToolDefinition
-from toolgate.schemas import Decision, DecisionType
 
 GATEWAY_SECRET = "dev-gateway-to-tool-secret"  # noqa: S105
 
@@ -106,34 +105,6 @@ class InMemoryEvalToolStore:
 
     async def get_tool(self, server: str, tool_name: str) -> ToolDefinition | None:
         return self._tools.get((server, tool_name))
-
-
-class BaselineRoleEvaluator:
-    """Step 0 baseline evaluator enforcing only static R-ROLE-01 role allowlists."""
-
-    def __init__(self, allowlists: dict[str, set[str]], *, policy_version: str) -> None:
-        self._allowlists = allowlists
-        self._policy_version = policy_version
-
-    async def evaluate(self, policy_input: PolicyInput, *, audit_id: str) -> Decision:
-        role = policy_input.agent.role
-        tool_name = policy_input.tool.qualified_name
-        allowed = tool_name in self._allowlists.get(role, set())
-        return Decision(
-            decision=DecisionType.ALLOW if allowed else DecisionType.DENY,
-            rule_id="R-ROLE-01",
-            reason=(
-                f"role '{role}' is permitted to invoke '{tool_name}'"
-                if allowed
-                else f"role '{role}' is not permitted to invoke '{tool_name}'"
-            ),
-            matched_path=None,
-            policy_version=self._policy_version,
-            audit_id=audit_id,
-        )
-
-    async def check_ready(self) -> bool:
-        return True
 
 
 @dataclass
@@ -210,19 +181,9 @@ def _load_scenario_files() -> tuple[dict[str, Any], dict[str, Any]]:
     return atk, ben
 
 
-def build_default_eval_policy_evaluator(
-    tools: list[ToolDefinition],
-    *,
-    policy_version: str,
-) -> PolicyEvaluator:
-    """Return the active PolicyEvaluator for benchmarks."""
-    allowlists = build_role_allowlists(tools)
-    return BaselineRoleEvaluator(allowlists, policy_version=policy_version)
-
-
 async def run_benchmark(
     *,
-    policy_version: str = "v0.1.0-step0-baseline",
+    policy_version: str = "v0.1.0-step1-opa-rego",
     policy_evaluator: PolicyEvaluator | None = None,
     latency_samples: int = 300,
     throughput_calls: int = 600,
@@ -238,36 +199,78 @@ async def run_benchmark(
         policy_version=policy_version,
         downstream_gateway_credential=GATEWAY_SECRET,
     )
-    evaluator = policy_evaluator or build_default_eval_policy_evaluator(
-        tools,
-        policy_version=policy_version,
-    )
 
     decisions_total = 0
     decisions_explained = 0
+    opa_runner = OpaReplRunner() if policy_evaluator is None else None
+    opa_bridge_app = create_opa_bridge_app(opa_runner) if opa_runner is not None else mock_app
 
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=mock_app),
-        base_url="http://mock-tools",
-        follow_redirects=False,
-    ) as downstream_client:
-        components = GatewayComponents(
-            settings=settings,
-            authenticator=InMemoryEvalAuthenticator(agents),
-            session_bindings=InMemoryEvalSessionStore(),
-            tool_store=InMemoryEvalToolStore(tools),
-            policy_evaluator=evaluator,
-            forwarder=HttpToolForwarder(
-                gateway_credential=GATEWAY_SECRET,
-                client=downstream_client,
-            ),
-        )
-        gateway_app = create_app(settings=settings, components=components)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=mock_app),
+                base_url="http://mock-tools",
+                follow_redirects=False,
+            ) as downstream_client,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=opa_bridge_app),
+                base_url="http://opa-local",
+                follow_redirects=False,
+            ) as opa_client,
+        ):
+            evaluator = policy_evaluator or OpaSidecarEvaluator(
+                opa_url="http://opa-local",
+                policy_version=policy_version,
+                timeout_ms=250,
+                client=opa_client,
+            )
+            components = GatewayComponents(
+                settings=settings,
+                authenticator=InMemoryEvalAuthenticator(agents),
+                session_bindings=InMemoryEvalSessionStore(),
+                tool_store=InMemoryEvalToolStore(tools),
+                policy_evaluator=evaluator,
+                forwarder=HttpToolForwarder(
+                    gateway_credential=GATEWAY_SECRET,
+                    client=downstream_client,
+                ),
+            )
+            gateway_app = create_app(settings=settings, components=components)
+            client_ctx = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=gateway_app),
+                base_url="http://toolgate",
+            )
+            async with client_ctx as client:
+                return await _execute_suite_against_client(
+                    client=client,
+                    dojo=dojo,
+                    policy_version=policy_version,
+                    latency_samples=latency_samples,
+                    throughput_calls=throughput_calls,
+                    throughput_concurrency=throughput_concurrency,
+                    decisions_total_init=decisions_total,
+                    decisions_explained_init=decisions_explained,
+                )
+    finally:
+        if opa_runner is not None:
+            opa_runner.close()
 
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=gateway_app),
-            base_url="http://toolgate",
-        ) as client:
+
+async def _execute_suite_against_client(
+    *,
+    client: httpx.AsyncClient,
+    dojo: AgentDojoRuntimeManager,
+    policy_version: str,
+    latency_samples: int,
+    throughput_calls: int,
+    throughput_concurrency: int,
+    decisions_total_init: int = 0,
+    decisions_explained_init: int = 0,
+) -> BenchmarkReport:
+    decisions_total = decisions_total_init
+    decisions_explained = decisions_explained_init
+    if True:
+        if True:
             # ------------------------------------------------------------------
             # 1. AgentDojo Benign User Tasks + Injection Attack Chains
             # ------------------------------------------------------------------

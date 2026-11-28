@@ -9,8 +9,10 @@ from toolgate.policy.evaluator import (
     PolicyToolContext,
     PostgresRoleEvaluator,
 )
+from toolgate.policy.opa import OpaSidecarEvaluator
 
 __all__ = [
+    "OpaSidecarEvaluator",
     "PolicyAgentContext",
     "PolicyEvaluator",
     "PolicyGuardsContext",

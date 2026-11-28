@@ -17,7 +17,7 @@ from toolgate.auth import (
 )
 from toolgate.config import GatewaySettings
 from toolgate.db import check_db_ready, create_db_engine
-from toolgate.policy import PolicyEvaluator, PostgresRoleEvaluator
+from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
 
 
@@ -45,14 +45,16 @@ class GatewayComponents:
         return await self.policy_evaluator.check_ready()
 
     async def aclose(self) -> None:
-        """Release owned HTTP client and PostgreSQL connection pool resources."""
+        """Release owned HTTP clients and PostgreSQL connection pool resources."""
         await self.forwarder.aclose()
+        if isinstance(self.policy_evaluator, OpaSidecarEvaluator):
+            await self.policy_evaluator.aclose()
         if self.db_engine is not None:
             await self.db_engine.dispose()
 
 
 def build_default_components(settings: GatewaySettings) -> GatewayComponents:
-    """Construct PostgreSQL-backed GatewayComponents from runtime settings."""
+    """Construct PostgreSQL + OPA sidecar GatewayComponents from runtime settings."""
     engine = create_db_engine(
         settings.database_url,
         pool_size=settings.db_pool_size,
@@ -63,9 +65,10 @@ def build_default_components(settings: GatewaySettings) -> GatewayComponents:
         authenticator=PostgresApiKeyAuthenticator(engine),
         session_bindings=PostgresSessionBindingStore(engine),
         tool_store=PostgresToolStore(engine),
-        policy_evaluator=PostgresRoleEvaluator(
-            engine,
+        policy_evaluator=OpaSidecarEvaluator(
+            opa_url=settings.opa_url,
             policy_version=settings.policy_version,
+            timeout_ms=settings.opa_timeout_ms,
         ),
         forwarder=HttpToolForwarder(
             gateway_credential=settings.downstream_gateway_credential,

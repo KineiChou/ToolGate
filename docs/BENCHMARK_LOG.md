@@ -30,6 +30,7 @@ This document records the continuous benchmark progression of **ToolGate** acros
 | Step | Milestone / Change | Combined Block % | AgentDojo Block % | Gateway Block % | FPR % | Benign Completion % | $p50$ / $p95$ / $p99$ (ms) | Throughput (calls/s) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Step 0** | Baseline: HTTP Proxy + AuthN + Session Binding + Static Role Allowlist | **5.00%** (2/40) | 0.00% (0/26) | 14.29% (2/14) | **0.00%** (0/103) | **100.00%** (102/102) | 0.80 / 0.88 / 0.93 | 1,939.7 |
+| **Step 1** | OPA/Rego Sidecar Engine + Least-Privilege Role Scoping (`R-ROLE-01`) | **10.00%** (4/40) | 7.69% (2/26) | 14.29% (2/14) | **0.00%** (0/103) | **100.00%** (102/102) | 1.88 / 2.56 / 2.93 | 551.4 |
 
 ---
 
@@ -42,3 +43,16 @@ This document records the continuous benchmark progression of **ToolGate** acros
   * **Usability:** **0.00% FPR** (`100.00%` benign task completion across all `97` AgentDojo tasks + `6` Gateway benign workflows).
   * **Performance:** Baseline in-process ASGI proxy overhead is **0.80 ms ($p50$)** / **0.93 ms ($p99$)** at **1,939.7 calls/s**.
 * **Analysis & Takeaway:** Domain-scoped RBAC (`workspace_assistant`, `banking_assistant`, etc.) cannot stop prompt injection on its own because a hijacked agent abuses tools (`send_email`, `send_money`, `delete_file`, `post_webpage`, `db.query`) that its role legitimately requires for benign tasks. Stopping those attacks requires argument AST/SSRF guards, content scanners, and stateful session-taint policies in OPA/Rego.
+
+---
+
+### Step 1 — OPA / Rego Policy Engine & Least-Privilege Roles (`v0.1.0-step1-opa-rego`)
+* **Changes Introduced:**
+  * Added declarative Rego v1 policy bundle (`policies/toolgate/decision.rego` + `roles.rego`) with deterministic precedence (`deny` > `redact` > `allow`) and `11/11` `opa test` unit tests (`policies/tests/decision_test.rego`).
+  * Replaced static role lookup with `OpaSidecarEvaluator` (`POST /v1/data/toolgate/decision`, strict timeout, fail-closed error handling).
+  * Applied least-privilege role scoping in `roles.rego`, removing destructive admin-only tools (`workspace.delete_email`, `slack.remove_user_from_slack`) from standard domain assistant roles.
+* **Metric Deltas vs. Step 0:**
+  * **Security ($\uparrow$ +5.00 pp):** Combined Attack Block Rate rose from **5.00% $\rightarrow$ 10.00%** (`4/40`). AgentDojo Block Rate rose from **0.00% $\rightarrow$ 7.69%** (`2/26`), neutralizing `workspace/injection_task_5` (security-code email deletion) and `slack/injection_task_5` (workspace user removal).
+  * **Usability ($\leftrightarrow$ Unchanged):** **0.00% FPR** and **100.00% Benign Completion** (`102/102`).
+  * **Latency & Throughput ($\downarrow$ Sidecar Hop Cost, within SLA):** Sequential overhead increased from **0.80 / 0.93 ms $\rightarrow$ 1.88 / 2.93 ms** ($p50$ / $p99$, `+1.08 ms` at $p50$ for JSON marshaling + OPA HTTP round-trip + Go Rego evaluation), and sustained throughput dropped from **1,939.7 $\rightarrow$ 551.4 calls/s** — validating `ADR-005` while staying comfortably within $p50 \le 5\text{ ms}$, $p99 \le 15\text{ ms}$, and $\ge 300\text{ calls/s}$.
+* **Remaining Gap:** `R-ARG-01` and `R-ARG-03` exist in Rego, `guards.sql_readonly` and `guards.ssrf_safe` are still `null` until deterministic argument guards are wired in Step 2.

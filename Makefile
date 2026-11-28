@@ -16,7 +16,9 @@ typecheck: ## Run strict mypy type checks
 	uv run mypy src tests
 
 opa-test: ## Run OPA Rego policy unit tests (via local opa or Docker)
-	@if command -v opa >/dev/null 2>&1; then \
+	@if [ -x .venv/bin/opa ]; then \
+		.venv/bin/opa test policies/ -v; \
+	elif command -v opa >/dev/null 2>&1; then \
 		opa test policies/ -v; \
 	else \
 		docker run --rm -v "$$(pwd)/policies:/policies:ro" openpolicyagent/opa:latest test /policies -v; \
