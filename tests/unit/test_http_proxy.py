@@ -251,6 +251,7 @@ async def test_invoke_allowed_post_and_get_tools_returns_explainable_decision(
         "customer_id": 42,
         "name": "Alice Example",
         "email": "customer42@example.com",
+        "phone": "+1-415-555-0142",
     }
     decision = body["decision"]
     assert decision["decision"] == "allow"

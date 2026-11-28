@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-unit test-integration test-scenarios test-property opa-test up down bench
+.PHONY: help install lint format typecheck test test-unit test-integration test-scenarios test-property opa-test eval up down bench
 
 help: ## Show available developer commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -36,6 +36,9 @@ test-property: ## Run Hypothesis property and fail-closed fuzz tests
 
 test: ## Run full Python test suite
 	uv run pytest --cov
+
+eval: ## Run AgentDojo + Gateway security, usability & latency benchmark
+	uv run python -m benchmarks.harness
 
 up: ## Start local stack (Gateway + OPA + PostgreSQL 16 + Mock Tools)
 	docker compose up --build -d

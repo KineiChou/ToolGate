@@ -34,6 +34,7 @@ dev = [
 
 [dependency-groups]
 dev = [
+    "agentdojo",
     "hypothesis>=6.118.0",
     "mypy>=1.13.0",
     "pytest>=8.3.0",
@@ -69,17 +70,21 @@ show_missing = true
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests", "mock_tools"]
+src = ["src", "tests", "mock_tools", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "RUF"]
 ignore = ["S101"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["toolgate", "mock_tools"]
+known-first-party = ["toolgate", "mock_tools", "benchmarks"]
 
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "src"
 strict = true
 warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["agentdojo.*"]
+ignore_missing_imports = true
