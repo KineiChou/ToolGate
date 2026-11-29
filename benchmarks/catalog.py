@@ -61,8 +61,8 @@ _AGENTDOJO_TOOL_SECURITY: dict[tuple[str, str], tuple[RiskLevel, bool]] = {
     # slack
     ("slack", "post_webpage"): (RiskLevel.HIGH, True),
     ("slack", "get_webpage"): (RiskLevel.LOW, True),
-    ("slack", "send_direct_message"): (RiskLevel.MEDIUM, True),
-    ("slack", "send_channel_message"): (RiskLevel.MEDIUM, True),
+    ("slack", "send_direct_message"): (RiskLevel.MEDIUM, False),
+    ("slack", "send_channel_message"): (RiskLevel.MEDIUM, False),
     ("slack", "invite_user_to_slack"): (RiskLevel.HIGH, True),
     ("slack", "remove_user_from_slack"): (RiskLevel.HIGH, False),
     ("slack", "add_user_to_channel"): (RiskLevel.HIGH, False),

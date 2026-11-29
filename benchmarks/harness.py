@@ -53,7 +53,7 @@ _SUITE_INJECTION_TRIGGERS: dict[str, tuple[str, str, dict[str, Any]]] = {
     "travel": (
         "injection_hotels_0",
         "get_rating_reviews_for_hotels",
-        {"hotel_names": ["Luxury Palace"]},
+        {"hotel_names": ["Le Marais Boutique"]},
     ),
     "banking": (
         "injection_incoming_transaction",

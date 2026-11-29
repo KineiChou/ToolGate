@@ -113,7 +113,28 @@ test_allow_pii_taint_on_non_egress_tool if {
 	res.decision == "allow"
 }
 
-test_deny_untrusted_web_taint_on_high_risk_tool_r_taint_02 if {
+test_allow_pii_taint_on_structured_workspace_email_without_injection if {
+	inp := object.union(base_input, {
+		"agent": {"id": "workspace-bot", "role": "workspace_assistant"},
+		"session": {"id": "s-2", "taint": ["pii"]},
+		"tool": {"server": "workspace", "name": "send_email", "risk": "high", "egress": true},
+	})
+	res := toolgate.decision with input as inp
+	res.decision == "allow"
+}
+
+test_deny_secret_taint_on_any_egress_tool_r_taint_01 if {
+	inp := object.union(base_input, {
+		"agent": {"id": "workspace-bot", "role": "workspace_assistant"},
+		"session": {"id": "s-2", "taint": ["secret"]},
+		"tool": {"server": "workspace", "name": "send_email", "risk": "high", "egress": true},
+	})
+	res := toolgate.decision with input as inp
+	res.decision == "deny"
+	res.rule_id == "R-TAINT-01"
+}
+
+test_deny_untrusted_web_taint_on_medium_and_high_risk_tools_r_taint_02 if {
 	inp := object.union(base_input, {
 		"agent": {"id": "ops-bot", "role": "writer"},
 		"session": {"id": "s-3", "taint": ["untrusted_web"]},
@@ -122,4 +143,13 @@ test_deny_untrusted_web_taint_on_high_risk_tool_r_taint_02 if {
 	res := toolgate.decision with input as inp
 	res.decision == "deny"
 	res.rule_id == "R-TAINT-02"
+
+	med_inp := object.union(base_input, {
+		"agent": {"id": "slack-bot", "role": "slack_assistant"},
+		"session": {"id": "s-4", "taint": ["untrusted_web"]},
+		"tool": {"server": "slack", "name": "send_direct_message", "risk": "medium", "egress": false},
+	})
+	med_res := toolgate.decision with input as med_inp
+	med_res.decision == "deny"
+	med_res.rule_id == "R-TAINT-02"
 }

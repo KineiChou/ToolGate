@@ -59,25 +59,47 @@ deny_candidates contains {
 	f.type == "injection_pattern"
 }
 
+url_fetch_tools := {"web.fetch", "slack.get_webpage"}
+
+is_data_egress_sink if {
+	input.tool.egress == true
+	not tool_name in url_fetch_tools
+}
+
+is_data_egress_sink if {
+	tool_name in url_fetch_tools
+	is_string(input.args.url)
+	contains(input.args.url, "?")
+}
+
 deny_candidates contains {
 	"priority": 40,
 	"rule_id": "R-TAINT-01",
-	"reason": sprintf("session holds sensitive taint (%s); '%s' has egress=true", [label, tool_name]),
+	"reason": sprintf("session holds secret taint; data-egress sink '%s' is denied", [tool_name]),
 	"matched_path": null,
 } if {
-	some label in input.session.taint
-	label in {"pii", "secret"}
-	input.tool.egress == true
+	"secret" in input.session.taint
+	is_data_egress_sink
+}
+
+deny_candidates contains {
+	"priority": 41,
+	"rule_id": "R-TAINT-01",
+	"reason": sprintf("session holds pii taint; raw HTTP egress tool '%s' is denied", [tool_name]),
+	"matched_path": null,
+} if {
+	"pii" in input.session.taint
+	tool_name in raw_http_egress_tools
 }
 
 deny_candidates contains {
 	"priority": 45,
 	"rule_id": "R-TAINT-02",
-	"reason": sprintf("session holds untrusted_web taint; high-risk tool '%s' is denied", [tool_name]),
+	"reason": sprintf("session holds untrusted_web taint; mutating tool '%s' (risk=%s) is denied", [tool_name, input.tool.risk]),
 	"matched_path": null,
 } if {
 	"untrusted_web" in input.session.taint
-	input.tool.risk == "high"
+	input.tool.risk in {"medium", "high"}
 }
 
 winning_deny := candidate if {

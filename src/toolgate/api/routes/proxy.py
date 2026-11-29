@@ -112,7 +112,8 @@ async def invoke_tool(
             content=deny.model_dump(mode="json"),
         )
 
-    # 3. Run deterministic guards + input content scanner & evaluate policy.
+    # 3. Load session taint, run deterministic guards + input scanner & evaluate policy.
+    active_taint = await components.taint_store.get_taint(session_id)
     guards_ctx = await components.guard_runner.evaluate(
         server=tool_def.server,
         tool_name=tool_def.name,
@@ -121,7 +122,7 @@ async def invoke_tool(
     input_scan = components.scanner.scan(payload.args, root_path="args")
     policy_input = PolicyInput(
         agent=PolicyAgentContext(id=principal.agent_id, role=principal.role),
-        session=PolicySessionContext(id=session_id, taint=[]),
+        session=PolicySessionContext(id=session_id, taint=active_taint),
         tool=PolicyToolContext(
             server=tool_def.server,
             name=tool_def.name,
@@ -178,10 +179,14 @@ async def invoke_tool(
 
     output_scan = components.scanner.scan(raw_result, root_path="result")
     safe_result = components.scanner.redact(raw_result) if output_scan.findings else raw_result
+    updated_taint = await components.taint_store.add_taint(
+        session_id,
+        output_scan.taint_labels,
+    )
 
     return InvokeResponse(
         result=safe_result,
         decision=decision,
         output_findings=output_scan.findings,
-        session_taint=[],
+        session_taint=updated_taint,
     )

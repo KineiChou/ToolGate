@@ -259,7 +259,7 @@ async def test_invoke_allowed_post_and_get_tools_returns_explainable_decision(
     assert decision["policy_version"] == "v0.1.0-test"
     assert UUID(decision["audit_id"]).version == 7
     assert {f["type"] for f in body["output_findings"]} == {"email", "phone"}
-    assert body["session_taint"] == []
+    assert body["session_taint"] == ["pii"]
 
     # Also verify GET downstream forwarding with query parameters.
     get_resp = await proxy_client.post(

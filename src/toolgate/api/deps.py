@@ -21,6 +21,11 @@ from toolgate.guards import ArgumentGuardRunner
 from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
 from toolgate.scanners import PayloadScanner
+from toolgate.state import (
+    InMemorySessionTaintStore,
+    PostgresSessionTaintStore,
+    SessionTaintStore,
+)
 
 
 @dataclass(slots=True)
@@ -35,6 +40,7 @@ class GatewayComponents:
     forwarder: HttpToolForwarder
     guard_runner: ArgumentGuardRunner = field(default_factory=ArgumentGuardRunner)
     scanner: PayloadScanner = field(default_factory=PayloadScanner)
+    taint_store: SessionTaintStore = field(default_factory=InMemorySessionTaintStore)
     db_engine: AsyncEngine | None = None
     db_ready_probe: Callable[[], Awaitable[bool]] | None = None
 
@@ -77,6 +83,7 @@ def build_default_components(settings: GatewaySettings) -> GatewayComponents:
         forwarder=HttpToolForwarder(
             gateway_credential=settings.downstream_gateway_credential,
         ),
+        taint_store=PostgresSessionTaintStore(engine),
         db_engine=engine,
     )
 
