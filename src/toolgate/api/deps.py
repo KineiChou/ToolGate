@@ -20,6 +20,7 @@ from toolgate.db import check_db_ready, create_db_engine
 from toolgate.guards import ArgumentGuardRunner
 from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
+from toolgate.scanners import PayloadScanner
 
 
 @dataclass(slots=True)
@@ -33,6 +34,7 @@ class GatewayComponents:
     policy_evaluator: PolicyEvaluator
     forwarder: HttpToolForwarder
     guard_runner: ArgumentGuardRunner = field(default_factory=ArgumentGuardRunner)
+    scanner: PayloadScanner = field(default_factory=PayloadScanner)
     db_engine: AsyncEngine | None = None
     db_ready_probe: Callable[[], Awaitable[bool]] | None = None
 

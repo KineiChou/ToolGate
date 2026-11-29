@@ -112,12 +112,13 @@ async def invoke_tool(
             content=deny.model_dump(mode="json"),
         )
 
-    # 3. Run deterministic argument guards (sqlglot AST, SSRF/host allowlist) & evaluate policy.
+    # 3. Run deterministic guards + input content scanner & evaluate policy.
     guards_ctx = await components.guard_runner.evaluate(
         server=tool_def.server,
         tool_name=tool_def.name,
         args=payload.args,
     )
+    input_scan = components.scanner.scan(payload.args, root_path="args")
     policy_input = PolicyInput(
         agent=PolicyAgentContext(id=principal.agent_id, role=principal.role),
         session=PolicySessionContext(id=session_id, taint=[]),
@@ -128,6 +129,7 @@ async def invoke_tool(
             egress=tool_def.egress,
         ),
         args=payload.args,
+        findings=input_scan.findings,
         guards=guards_ctx,
     )
 
@@ -159,19 +161,27 @@ async def invoke_tool(
             content=deny.model_dump(mode="json"),
         )
 
-    # 5. Forward allowed/redacted call to downstream HTTP tool.
-    result = await components.forwarder.forward(
+    # 5. Forward allowed/redacted call to downstream HTTP tool & scan/redact output.
+    outbound_args = (
+        components.scanner.redact(payload.args)
+        if decision.decision == DecisionType.REDACT
+        else payload.args
+    )
+    raw_result = await components.forwarder.forward(
         tool_def,
-        payload.args,
+        outbound_args,
         principal=principal,
         session_id=session_id,
         audit_id=decision.audit_id,
         idempotency_key=cleaned_idempotency_key,
     )
 
+    output_scan = components.scanner.scan(raw_result, root_path="result")
+    safe_result = components.scanner.redact(raw_result) if output_scan.findings else raw_result
+
     return InvokeResponse(
-        result=result,
+        result=safe_result,
         decision=decision,
-        output_findings=[],
+        output_findings=output_scan.findings,
         session_taint=[],
     )

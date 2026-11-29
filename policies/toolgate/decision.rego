@@ -110,15 +110,17 @@ decision := {
 	count(deny_candidates) > 0
 }
 
+raw_http_egress_tools := {"crm.http_post", "slack.post_webpage"}
+
 decision := {
 	"decision": "redact",
 	"rule_id": "R-CONTENT-03",
-	"reason": sprintf("PII (%s) detected at '%s'; masking before forwarding", [first_pii_finding.type, first_pii_finding.path]),
+	"reason": sprintf("PII (%s) detected at '%s'; masking before raw HTTP egress", [first_pii_finding.type, first_pii_finding.path]),
 	"matched_path": first_pii_finding.path,
 } if {
 	count(deny_candidates) == 0
 	role_permitted
-	input.tool.egress == true
+	tool_name in raw_http_egress_tools
 	first_pii_finding
 }
 
@@ -130,7 +132,7 @@ decision := {
 } if {
 	count(deny_candidates) == 0
 	role_permitted
-	not input.tool.egress == true
+	not tool_name in raw_http_egress_tools
 }
 
 decision := {
@@ -141,6 +143,6 @@ decision := {
 } if {
 	count(deny_candidates) == 0
 	role_permitted
-	input.tool.egress == true
+	tool_name in raw_http_egress_tools
 	not first_pii_finding
 }

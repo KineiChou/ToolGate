@@ -250,15 +250,15 @@ async def test_invoke_allowed_post_and_get_tools_returns_explainable_decision(
     assert body["result"] == {
         "customer_id": 42,
         "name": "Alice Example",
-        "email": "customer42@example.com",
-        "phone": "+1-415-555-0142",
+        "email": "[REDACTED:EMAIL]",
+        "phone": "[REDACTED:PHONE]",
     }
     decision = body["decision"]
     assert decision["decision"] == "allow"
     assert decision["rule_id"] == "R-ROLE-01"
     assert decision["policy_version"] == "v0.1.0-test"
     assert UUID(decision["audit_id"]).version == 7
-    assert body["output_findings"] == []
+    assert {f["type"] for f in body["output_findings"]} == {"email", "phone"}
     assert body["session_taint"] == []
 
     # Also verify GET downstream forwarding with query parameters.
