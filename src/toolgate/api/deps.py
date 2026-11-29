@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 from fastapi import Request
@@ -17,6 +17,7 @@ from toolgate.auth import (
 )
 from toolgate.config import GatewaySettings
 from toolgate.db import check_db_ready, create_db_engine
+from toolgate.guards import ArgumentGuardRunner
 from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
 
@@ -31,6 +32,7 @@ class GatewayComponents:
     tool_store: ToolStore
     policy_evaluator: PolicyEvaluator
     forwarder: HttpToolForwarder
+    guard_runner: ArgumentGuardRunner = field(default_factory=ArgumentGuardRunner)
     db_engine: AsyncEngine | None = None
     db_ready_probe: Callable[[], Awaitable[bool]] | None = None
 

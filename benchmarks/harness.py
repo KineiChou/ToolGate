@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import math
 import time
@@ -36,6 +37,7 @@ from toolgate.api import GatewayComponents, create_app
 from toolgate.auth import AgentKeyRecord, AgentPrincipal, hash_api_key, validate_session_id
 from toolgate.config import GatewaySettings
 from toolgate.exceptions import AuthenticationError, SessionBindingViolationError
+from toolgate.guards import ArgumentGuardRunner, IPAddress, SsrfGuard
 from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, ToolDefinition
 
@@ -181,9 +183,13 @@ def _load_scenario_files() -> tuple[dict[str, Any], dict[str, Any]]:
     return atk, ben
 
 
+async def _offline_public_resolver(_host: str) -> list[IPAddress]:
+    return [ipaddress.ip_address("93.184.216.34")]
+
+
 async def run_benchmark(
     *,
-    policy_version: str = "v0.1.0-step1-opa-rego",
+    policy_version: str = "v0.1.0-step2-guards",
     policy_evaluator: PolicyEvaluator | None = None,
     latency_samples: int = 300,
     throughput_calls: int = 600,
@@ -234,6 +240,7 @@ async def run_benchmark(
                     gateway_credential=GATEWAY_SECRET,
                     client=downstream_client,
                 ),
+                guard_runner=ArgumentGuardRunner(SsrfGuard(resolver=_offline_public_resolver)),
             )
             gateway_app = create_app(settings=settings, components=components)
             client_ctx = httpx.AsyncClient(

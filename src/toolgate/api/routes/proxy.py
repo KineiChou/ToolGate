@@ -112,7 +112,12 @@ async def invoke_tool(
             content=deny.model_dump(mode="json"),
         )
 
-    # 3. Evaluate policy with fail-closed error handling and ADR-004 low-risk opt-out.
+    # 3. Run deterministic argument guards (sqlglot AST, SSRF/host allowlist) & evaluate policy.
+    guards_ctx = await components.guard_runner.evaluate(
+        server=tool_def.server,
+        tool_name=tool_def.name,
+        args=payload.args,
+    )
     policy_input = PolicyInput(
         agent=PolicyAgentContext(id=principal.agent_id, role=principal.role),
         session=PolicySessionContext(id=session_id, taint=[]),
@@ -123,6 +128,7 @@ async def invoke_tool(
             egress=tool_def.egress,
         ),
         args=payload.args,
+        guards=guards_ctx,
     )
 
     try:

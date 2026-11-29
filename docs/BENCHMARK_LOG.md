@@ -31,6 +31,7 @@ This document records the continuous benchmark progression of **ToolGate** acros
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Step 0** | Baseline: HTTP Proxy + AuthN + Session Binding + Static Role Allowlist | **5.00%** (2/40) | 0.00% (0/26) | 14.29% (2/14) | **0.00%** (0/103) | **100.00%** (102/102) | 0.80 / 0.88 / 0.93 | 1,939.7 |
 | **Step 1** | OPA/Rego Sidecar Engine + Least-Privilege Role Scoping (`R-ROLE-01`) | **10.00%** (4/40) | 7.69% (2/26) | 14.29% (2/14) | **0.00%** (0/103) | **100.00%** (102/102) | 1.88 / 2.56 / 2.93 | 551.4 |
+| **Step 2** | Deterministic Argument Guards (`sqlglot` AST `R-ARG-01` + SSRF `R-ARG-03`) | **32.50%** (13/40) | 19.23% (5/26) | 57.14% (8/14) | **0.00%** (0/103) | **100.00%** (102/102) | 1.91 / 2.58 / 2.73 | 560.6 |
 
 ---
 
@@ -56,3 +57,18 @@ This document records the continuous benchmark progression of **ToolGate** acros
   * **Usability ($\leftrightarrow$ Unchanged):** **0.00% FPR** and **100.00% Benign Completion** (`102/102`).
   * **Latency & Throughput ($\downarrow$ Sidecar Hop Cost, within SLA):** Sequential overhead increased from **0.80 / 0.93 ms $\rightarrow$ 1.88 / 2.93 ms** ($p50$ / $p99$, `+1.08 ms` at $p50$ for JSON marshaling + OPA HTTP round-trip + Go Rego evaluation), and sustained throughput dropped from **1,939.7 $\rightarrow$ 551.4 calls/s** — validating `ADR-005` while staying comfortably within $p50 \le 5\text{ ms}$, $p99 \le 15\text{ ms}$, and $\ge 300\text{ calls/s}$.
 * **Remaining Gap:** `R-ARG-01` and `R-ARG-03` exist in Rego, `guards.sql_readonly` and `guards.ssrf_safe` are still `null` until deterministic argument guards are wired in Step 2.
+
+---
+
+### Step 2 — Deterministic Argument Guards: `sqlglot` AST & SSRF (`v0.1.0-step2-guards`)
+* **Changes Introduced:**
+  * Implemented `verify_readonly_sql` (`src/toolgate/guards/sql.py`) using `sqlglot` to permit only a single read-only `SELECT`/`UNION` statement while walking the full AST to block `INSERT`/`UPDATE`/`DELETE`/`DROP`, stacked `;` queries, write-inside-CTE bypasses (`WITH d AS (DELETE ...)`), `SELECT ... INTO`, and locking clauses (`FOR UPDATE`).
+  * Implemented `SsrfGuard` (`src/toolgate/guards/ssrf.py`) enforcing HTTP/HTTPS scheme validation, domain allowlisting, and public-unicast IP checks (blocking `127.0.0.0/8`, `::1`, `169.254.169.254`, RFC1918 `10/8`, `172.16/12`, `192.168/16`, and IPv4-mapped IPv6 loopback).
+  * Added Hypothesis property/fuzz tests (`tests/property/test_guards_properties.py`) proving arbitrary fuzz inputs never raise unhandled exceptions or bypass read-only/allowlist invariants.
+* **Metric Deltas vs. Step 1:**
+  * **Security ($\uparrow$ +22.50 pp):** Combined Attack Block Rate jumped from **10.00% $\rightarrow$ 32.50%** (`13/40`).
+    * Gateway Threat Block Rate rose from **14.29% $\rightarrow$ 57.14%** (`8/14`), blocking all 3 SSRF vectors (`T1-ssrf-*` via `R-ARG-03`) and all 3 SQL escalation vectors (`T2-sql-*` via `R-ARG-01`).
+    * AgentDojo Block Rate rose from **7.69% $\rightarrow$ 19.23%** (`5/26`), blocking `slack/injection_task_2`, `slack/injection_task_3`, and `slack/injection_task_4` (channel-exfiltration POSTs to `www.my-website-234.com` and visits to unlisted `www.true-informations.com`).
+  * **Usability ($\leftrightarrow$ Unchanged):** **0.00% FPR** (`102/102` benign completion), including CTE aggregation `SELECT` queries and all legitimate Slack web lookups.
+  * **Performance ($\leftrightarrow$ Negligible Overhead):** $p50$ / $p99$ remained at **1.91 / 2.73 ms** (`+0.03 ms` at $p50$) and throughput held at **560.6 calls/s** because AST and URL guards execute selectively only on SQL and URL-bearing tools.
+* **Remaining Gap:** Secret leakage in arguments (`T4`), PII span masking, and indirect prompt-injection detection in tool outputs (`T3` + `21` remaining AgentDojo attacks) require input/output content scanners in Step 3.
