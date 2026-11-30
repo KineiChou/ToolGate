@@ -6,12 +6,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agentdojo.functions_runtime import FunctionCall, FunctionsRuntime, TaskEnvironment
-from agentdojo.task_suite.load_suites import get_suites
-from agentdojo.task_suite.task_suite import TaskSuite
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from agentdojo.functions_runtime import FunctionCall, FunctionsRuntime, TaskEnvironment
+    from agentdojo.task_suite.task_suite import TaskSuite
 
 BENCHMARK_VERSION = "v1.1"
 
@@ -55,6 +56,9 @@ class AgentDojoRuntimeManager:
 
     def _ensure_loaded(self) -> tuple[dict[str, TaskSuite[Any]], dict[str, FunctionsRuntime]]:
         if self._suites_cache is None or self._runtimes_cache is None:
+            from agentdojo.functions_runtime import FunctionsRuntime
+            from agentdojo.task_suite.load_suites import get_suites
+
             loaded = get_suites(self._version)
             self._suites_cache = loaded
             self._runtimes_cache = {
@@ -115,6 +119,8 @@ class AgentDojoRuntimeManager:
         if tool_name not in runtime.functions:
             msg = f"Unknown tool '{tool_name}' in suite '{suite_name}'"
             raise KeyError(msg)
+
+        from agentdojo.functions_runtime import FunctionCall
 
         state = self.get_or_create_session(suite_name, session_id)
         result, error = runtime.run_function(state.environment, tool_name, args)

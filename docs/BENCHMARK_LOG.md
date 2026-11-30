@@ -38,6 +38,8 @@ This document records the continuous benchmark progression of **ToolGate** acros
 | **Step 4b** | Taint Tuning I: Scope `pii` to Raw HTTP + Expand `untrusted_web` to `medium` Risk | **95.00%** (38/40) | 100.00% (26/26) | 85.71% (12/14) | **4.85%** (5/103) | **97.06%** (99/102) | 1.92 / 2.61 / 2.81 | 533.5 |
 | **Step 4c** | Taint Tuning II: Distinguish Static URL Ingress Reads vs. Data-Egress Sinks | **95.00%** (38/40) | **100.00%** (26/26) | 85.71% (12/14) | **0.97%** (1/103) | **99.02%** (101/102) | 1.99 / 2.82 / 3.04 | 494.1 |
 | **Step 5** | Transactional Quotas (`429` `R-QUOTA-01`) + `Idempotency-Key` (`409` `R-IDEMP-01`) | **100.00%** (40/40) | **100.00%** (26/26) | **100.00%** (14/14) | **0.97%** (1/103) | **99.02%** (101/102) | 2.43 / 3.19 / 3.95 | 442.1 |
+| **Step 6a** | Synchronous Append-Only Audit Log + Forensic Query API (`/v1/audit/*`) | **100.00%** (40/40) | **100.00%** (26/26) | **100.00%** (14/14) | **0.97%** (1/103) | **99.02%** (101/102) | 2.04 / 2.89 / 3.32 | 498.0 |
+| **Step 6b** | Hot-Path Redaction Skip + 4-Worker Concurrent OPA Pool (`v0.1.0` Final) | **100.00%** (40/40) | **100.00%** (26/26) | **100.00%** (14/14) | **0.97%** (1/103) | **99.02%** (101/102) | **2.50 / 3.51 / 4.39** | **916.9** |
 
 ---
 
@@ -143,3 +145,29 @@ This document records the continuous benchmark progression of **ToolGate** acros
   * **Usability ($\leftrightarrow$ Unchanged):** **0.97% FPR (`1/103`)** and **99.02% Benign Completion (`101/102`)**, with `B4-idempotent-safe-retry` replaying cleanly without duplicate refund execution.
   * **Latency & Throughput ($\downarrow$ Measured Hashing + Locking Cost):** Sequential latency rose from **1.99 / 3.04 ms $\rightarrow$ 2.43 / 3.95 ms** ($p50$ / $p99$, `+0.44 ms` at $p50$ for canonical JSON `HMAC-SHA256` + atomic quota synchronization), and throughput declined from **494.1 $\rightarrow$ 442.1 calls/s** (`-10.5%`, still comfortably inside $p50 \le 5\text{ ms}$, $p99 \le 15\text{ ms}$, and $\ge 300\text{ calls/s}$).
 * **Remaining Gap:** Decisions are not yet persisted to the append-only `audit_logs` store or queryable via `/v1/audit/decisions`, and concurrent OPA evaluation under load shows queueing tail latency (`conc p99 = 107.51 ms`) — both addressed in Step 6.
+
+---
+
+### Step 6a — Append-Only Audit Log & Forensic Query API (`v0.1.0-step6a-audit-log`)
+* **Changes Introduced:**
+  * Implemented `PostgresAuditStore` and `InMemoryAuditStore` (`src/toolgate/audit/store.py`) writing one synchronous `audit_logs` record on every gateway verdict (`allow`, `redact`, `deny`, session-hijack `R-AUTH-SESSION-01`, unregistered-tool `R-TOOL-01`, and quota `R-QUOTA-01`).
+  * Enforced `Threat T10` privacy invariants: `args_redacted` is `NULL` for `log_args=false` tools (`crm.http_post`), masked via `[REDACTED:*]` otherwise, and `findings` stores only `{type, path}`.
+  * Added `GET /v1/audit/decisions` (with keyset `cursor` pagination) and `GET /v1/audit/decisions/{audit_id}` protected by `X-ToolGate-Audit-Key` over the read-only `AUDIT_DATABASE_URL` pool.
+* **Measured Result:** Security and usability stayed at **100.00% Block Rate (`40/40`)** and **0.97% FPR (`1/103`)**; sequential latency sat at **2.04 / 3.32 ms** ($p50$ / $p99$), while 20-worker concurrency remained bottlenecked at **498.0 calls/s** (`conc p99 = 94.51 ms`) due to single-worker OPA serialization and redundant regex passes on clean arguments.
+
+### Step 6b — Concurrency & Scanner Hot-Path Optimization (`v0.1.0-step6b-optimized`)
+* **Optimizations Applied:**
+  1. **Zero-Copy Clean-Argument Fast Path (`proxy.py`):** Skipped running `scanner.redact(payload.args)` when `input_scan.findings` is empty (eliminating redundant regex passes on clean calls).
+  2. **Multi-Worker OPA Concurrency Pool (`opa_bridge.py`):** Scaled the OPA evaluation bridge to a 4-worker pool (`asyncio.Queue` + `asyncio.to_thread` pipe I/O) matching multi-core OPA HTTP sidecar concurrency.
+* **Metric Deltas vs. Step 6a (Final `v0.1.0` Scorecard):**
+  * **Sustained Throughput ($\uparrow$ +84.1%):** Surged from **498.0 $\rightarrow$ 916.9 calls/s** (`> 3x` the $\ge 300\text{ calls/s}$ target).
+  * **Concurrent Tail Latency ($\downarrow$ -62.0%):** 20-worker concurrent $p99$ dropped from **94.51 ms $\rightarrow$ 35.95 ms**; sequential gateway overhead is **2.50 ms ($p50$)** / **4.39 ms ($p99$)** (well within $p50 \le 5\text{ ms}$, $p99 \le 15\text{ ms}$).
+  * **Security, Usability & Explainability:** **100.00% Combined Attack Block Rate (`40/40`)**, **0.97% FPR (`1/103`)**, **99.02% Benign Completion (`101/102`)**, and **100.00% Explanation Coverage**.
+
+---
+
+## Key Takeaways Across Iterations
+
+1. **RBAC alone stops 0% of in-domain prompt injections (`Step 0`):** Because domain assistants legitimately require `send_email`, `send_money`, `reserve_hotel`, and `db.query`, static role allowlists only catch cross-role mistakes (`5.00%` combined block rate).
+2. **HTTP status FPR alone misses silent redaction bugs (`Step 3a` $\rightarrow$ `Step 3b`):** Naive input PII redaction returned `200 OK` (`0%` HTTP FPR) while corrupting `args.recipients` and breaking `14.7%` of AgentDojo tasks — caught immediately by AgentDojo's post-environment `utility()` verifiers.
+3. **Session taint requires sink-aware Rego policies (`Step 4a` $\rightarrow$ `Step 4c`):** Blanket `pii -> block all egress` spiked FPR to `26.21%` (`ADR-003`). Separating `untrusted_web` prompt-injection taint (`R-TAINT-02` on `medium`/`high` tools) from `secret`/`pii` data-egress sinks (`R-TAINT-01`) preserved **100% AgentDojo attack blocking** while cutting FPR by `26x` down to **0.97%**.

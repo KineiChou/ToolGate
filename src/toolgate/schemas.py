@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -78,3 +79,32 @@ class ErrorResponse(BaseModel):
 
     error: str
     detail: str | None = None
+
+
+class AuditRecord(BaseModel):
+    """Persisted decision record returned by /v1/audit/decisions (docs/openapi.yaml)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    audit_id: str
+    ts: datetime
+    session_id: str
+    agent_id: str
+    tool: str
+    decision: DecisionType
+    rule_id: str
+    reason: str
+    matched_path: str | None = None
+    policy_version: str
+    args_hash: str | None = None
+    args_redacted: dict[str, Any] | None = None
+    findings: list[Finding] = Field(default_factory=list)
+    taint_after: list[str] = Field(default_factory=list)
+    latency_us: int = Field(ge=0)
+
+
+class AuditListResponse(BaseModel):
+    """Paginated response for GET /v1/audit/decisions."""
+
+    items: list[AuditRecord]
+    next_cursor: str | None = None

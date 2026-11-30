@@ -1,8 +1,8 @@
-"""Persistent OPA CLI REPL bridge exposing /v1/data/toolgate/decision over ASGI.
+"""Multi-worker OPA CLI REPL pool exposing /v1/data/toolgate/decision over ASGI.
 
-Allows OpaSidecarEvaluator to run its unmodified HTTP client path against the
-genuine Open Policy Agent Go runtime without requiring TCP socket connect() inside
-sandboxed test/benchmark environments.
+Allows OpaSidecarEvaluator to run its unmodified HTTP client path against a
+concurrent pool of genuine Open Policy Agent Go runtime workers without requiring
+TCP socket connect() inside sandboxed test/benchmark environments.
 """
 
 from __future__ import annotations
@@ -72,34 +72,52 @@ def _read_one_json_object(stream: Any) -> dict[str, Any]:
                 return parsed
 
 
-class OpaReplRunner:
-    """Persistent OPA Go runtime subprocess evaluating data.toolgate.decision."""
+def _eval_on_proc(proc: subprocess.Popen[str], query: str) -> dict[str, Any]:
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    proc.stdin.write(query)
+    proc.stdin.flush()
+    return _read_one_json_object(proc.stdout)
 
-    def __init__(self, bundle_dir: Path = Path("policies/toolgate")) -> None:
+
+class OpaReplRunner:
+    """Pool of persistent OPA Go runtime workers evaluating data.toolgate.decision."""
+
+    def __init__(
+        self,
+        bundle_dir: Path = Path("policies/toolgate"),
+        *,
+        workers: int = 4,
+    ) -> None:
         opa_bin = resolve_opa_binary()
-        self._proc = subprocess.Popen(  # noqa: S603
-            [opa_bin, "run", str(bundle_dir)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        assert self._proc.stdin is not None
-        self._proc.stdin.write("json\n")
-        self._proc.stdin.flush()
-        self._lock = asyncio.Lock()
+        self._procs: list[subprocess.Popen[str]] = []
+        self._pool: asyncio.Queue[subprocess.Popen[str]] = asyncio.Queue()
+
+        for _ in range(max(1, workers)):
+            proc = subprocess.Popen(  # noqa: S603
+                [opa_bin, "run", str(bundle_dir)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdin is not None
+            proc.stdin.write("json\n")
+            proc.stdin.flush()
+            self._procs.append(proc)
+            self._pool.put_nowait(proc)
 
     async def evaluate_decision(self, policy_input: dict[str, Any]) -> dict[str, Any]:
-        """Evaluate data.toolgate.decision for one input document."""
+        """Evaluate data.toolgate.decision on an available OPA worker in a worker thread."""
         encoded = json.dumps(policy_input, separators=(",", ":"))
         query = f"data.toolgate.decision with input as {encoded}\n"
-        async with self._lock:
-            assert self._proc.stdin is not None
-            assert self._proc.stdout is not None
-            self._proc.stdin.write(query)
-            self._proc.stdin.flush()
-            envelope = _read_one_json_object(self._proc.stdout)
+
+        proc = await self._pool.get()
+        try:
+            envelope = await asyncio.to_thread(_eval_on_proc, proc, query)
+        finally:
+            self._pool.put_nowait(proc)
 
         result_rows = envelope.get("result")
         if not isinstance(result_rows, list) or not result_rows:
@@ -113,13 +131,14 @@ class OpaReplRunner:
         return value
 
     def close(self) -> None:
-        """Terminate the persistent OPA subprocess."""
-        if self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+        """Terminate all pooled OPA worker subprocesses."""
+        for proc in self._procs:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 def create_opa_bridge_app(runner: OpaReplRunner) -> FastAPI:

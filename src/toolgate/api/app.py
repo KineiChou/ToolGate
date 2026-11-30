@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from toolgate import __version__
 from toolgate.api.deps import GatewayComponents, build_default_components
+from toolgate.api.routes.audit import router as audit_router
 from toolgate.api.routes.health import router as health_router
 from toolgate.api.routes.proxy import router as proxy_router
 from toolgate.config import GatewaySettings
@@ -122,4 +123,5 @@ def create_app(
 
     app.include_router(health_router)
     app.include_router(proxy_router)
+    app.include_router(audit_router)
     return app

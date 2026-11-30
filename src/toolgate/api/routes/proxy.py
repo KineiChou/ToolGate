@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import time
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, Path, Security, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 
 from toolgate.api.deps import GatewayComponents, get_components
-from toolgate.audit import compute_args_hash, generate_audit_id
+from toolgate.audit import AuditWriteEntry, compute_args_hash, generate_audit_id
 from toolgate.auth import AgentPrincipal
 from toolgate.exceptions import BadRequestError, FailClosedError, SessionBindingViolationError
 from toolgate.policy import (
@@ -48,6 +49,10 @@ def _normalize_idempotency_key(raw_key: str | None) -> str | None:
     return cleaned
 
 
+def _elapsed_gateway_us(start_ns: int, downstream_ns: int = 0) -> int:
+    return max(0, (time.perf_counter_ns() - start_ns - downstream_ns) // 1000)
+
+
 @router.post(
     "/v1/tools/{server}/{tool}/invoke",
     response_model=InvokeResponse,
@@ -64,9 +69,12 @@ async def invoke_tool(
     x_session_id: Annotated[str | None, Header(alias="X-Session-Id")] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> InvokeResponse | JSONResponse:
-    """Authenticate caller, evaluate tool policy, and proxy allowed calls downstream."""
+    """Authenticate caller, evaluate policy, write audit log, and proxy allowed calls."""
+    start_ns = time.perf_counter_ns()
     audit_id = generate_audit_id()
     policy_version = components.settings.policy_version
+    args_hash = compute_args_hash(payload.args, secret=components.settings.args_hmac_secret)
+    qualified_tool = f"{server}.{tool}"
 
     # 1. Bind X-Session-Id to authenticated agent_id (DESIGN.md Step 1, Threat T6).
     try:
@@ -75,24 +83,39 @@ async def invoke_tool(
             principal.agent_id,
         )
     except SessionBindingViolationError as exc:
-        deny = DenyResponse(
-            error="session_binding_violation",
-            decision=Decision(
+        hijack_decision = Decision(
+            decision=DecisionType.DENY,
+            rule_id="R-AUTH-SESSION-01",
+            reason=exc.reason,
+            matched_path=None,
+            policy_version=policy_version,
+            audit_id=audit_id,
+        )
+        await components.audit_store.record(
+            AuditWriteEntry(
+                audit_id=audit_id,
+                session_id=exc.session_id,
+                agent_id=principal.agent_id,
+                tool=qualified_tool,
                 decision=DecisionType.DENY,
-                rule_id="R-AUTH-SESSION-01",
-                reason=exc.reason,
+                rule_id=hijack_decision.rule_id,
+                reason=hijack_decision.reason,
                 matched_path=None,
                 policy_version=policy_version,
-                audit_id=audit_id,
-            ),
+                args_hash=args_hash,
+                args_redacted=None,
+                findings=[],
+                taint_after=[],
+                latency_us=_elapsed_gateway_us(start_ns),
+            )
         )
+        deny = DenyResponse(error="session_binding_violation", decision=hijack_decision)
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content=deny.model_dump(mode="json"),
         )
 
     cleaned_idempotency_key = _normalize_idempotency_key(idempotency_key)
-    args_hash = compute_args_hash(payload.args, secret=components.settings.args_hmac_secret)
 
     # 2. Check Idempotency-Key replay / argument mismatch (DESIGN.md Step 2, R-IDEMP-01).
     if cleaned_idempotency_key is not None:
@@ -104,33 +127,57 @@ async def invoke_tool(
         if cached is not None:
             return JSONResponse(status_code=cached.status_code, content=cached.response_body)
 
-    # 3. Resolve registered tool metadata from PostgreSQL; unknown tools default to deny.
+    # 3. Resolve registered tool metadata; unknown tools default to deny.
     tool_def = await components.tool_store.get_tool(server, tool)
+    active_taint = await components.taint_store.get_taint(session_id)
+
     if tool_def is None:
-        deny = DenyResponse(
-            error="denied_by_policy",
-            decision=Decision(
+        unknown_decision = Decision(
+            decision=DecisionType.DENY,
+            rule_id="R-TOOL-01",
+            reason=f"tool '{qualified_tool}' is not registered",
+            matched_path=None,
+            policy_version=policy_version,
+            audit_id=audit_id,
+        )
+        await components.audit_store.record(
+            AuditWriteEntry(
+                audit_id=audit_id,
+                session_id=session_id,
+                agent_id=principal.agent_id,
+                tool=qualified_tool,
                 decision=DecisionType.DENY,
-                rule_id="R-TOOL-01",
-                reason=f"tool '{server}.{tool}' is not registered",
+                rule_id=unknown_decision.rule_id,
+                reason=unknown_decision.reason,
                 matched_path=None,
                 policy_version=policy_version,
-                audit_id=audit_id,
-            ),
+                args_hash=args_hash,
+                args_redacted=None,
+                findings=[],
+                taint_after=active_taint,
+                latency_us=_elapsed_gateway_us(start_ns),
+            )
         )
+        deny = DenyResponse(error="denied_by_policy", decision=unknown_decision)
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
             content=deny.model_dump(mode="json"),
         )
 
-    # 3. Load session taint, run deterministic guards + input scanner & evaluate policy.
-    active_taint = await components.taint_store.get_taint(session_id)
+    # 4. Run deterministic guards + input scanner & evaluate policy.
     guards_ctx = await components.guard_runner.evaluate(
         server=tool_def.server,
         tool_name=tool_def.name,
         args=payload.args,
     )
     input_scan = components.scanner.scan(payload.args, root_path="args")
+    if not tool_def.log_args:
+        redacted_args_for_audit = None
+    elif not input_scan.findings:
+        redacted_args_for_audit = payload.args
+    else:
+        redacted_args_for_audit = cast(dict[str, Any], components.scanner.redact(payload.args))
+
     policy_input = PolicyInput(
         agent=PolicyAgentContext(id=principal.agent_id, role=principal.role),
         session=PolicySessionContext(id=session_id, taint=active_taint),
@@ -165,8 +212,26 @@ async def invoke_tool(
                 "Gateway could not evaluate policy; call denied (fail closed)"
             ) from exc
 
-    # 4. Enforce policy decision & atomic per-session quotas (R-QUOTA-01).
+    # 5. Enforce policy decision & atomic per-session quotas (R-QUOTA-01).
     if decision.decision == DecisionType.DENY:
+        await components.audit_store.record(
+            AuditWriteEntry(
+                audit_id=decision.audit_id,
+                session_id=session_id,
+                agent_id=principal.agent_id,
+                tool=tool_def.qualified_name,
+                decision=DecisionType.DENY,
+                rule_id=decision.rule_id,
+                reason=decision.reason,
+                matched_path=decision.matched_path,
+                policy_version=decision.policy_version,
+                args_hash=args_hash,
+                args_redacted=redacted_args_for_audit,
+                findings=input_scan.findings,
+                taint_after=active_taint,
+                latency_us=_elapsed_gateway_us(start_ns),
+            )
+        )
         deny = DenyResponse(error="denied_by_policy", decision=decision)
         deny_body = deny.model_dump(mode="json")
         if cleaned_idempotency_key is not None:
@@ -194,18 +259,37 @@ async def invoke_tool(
             policy_version=policy_version,
             audit_id=audit_id,
         )
+        await components.audit_store.record(
+            AuditWriteEntry(
+                audit_id=audit_id,
+                session_id=session_id,
+                agent_id=principal.agent_id,
+                tool=tool_def.qualified_name,
+                decision=DecisionType.DENY,
+                rule_id=quota_decision.rule_id,
+                reason=quota_decision.reason,
+                matched_path=None,
+                policy_version=policy_version,
+                args_hash=args_hash,
+                args_redacted=redacted_args_for_audit,
+                findings=input_scan.findings,
+                taint_after=active_taint,
+                latency_us=_elapsed_gateway_us(start_ns),
+            )
+        )
         quota_deny = DenyResponse(error="quota_exceeded", decision=quota_decision)
         return JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             content=quota_deny.model_dump(mode="json"),
         )
 
-    # 5. Forward allowed/redacted call to downstream HTTP tool & scan/redact output.
+    # 6. Forward allowed/redacted call to downstream HTTP tool & scan/redact output.
     outbound_args = (
-        components.scanner.redact(payload.args)
+        cast(dict[str, Any], redacted_args_for_audit or components.scanner.redact(payload.args))
         if decision.decision == DecisionType.REDACT
         else payload.args
     )
+    tool_t0 = time.perf_counter_ns()
     raw_result = await components.forwarder.forward(
         tool_def,
         outbound_args,
@@ -214,12 +298,33 @@ async def invoke_tool(
         audit_id=decision.audit_id,
         idempotency_key=cleaned_idempotency_key,
     )
+    downstream_ns = time.perf_counter_ns() - tool_t0
 
     output_scan = components.scanner.scan(raw_result, root_path="result")
     safe_result = components.scanner.redact(raw_result) if output_scan.findings else raw_result
     updated_taint = await components.taint_store.add_taint(
         session_id,
         output_scan.taint_labels,
+    )
+    combined_findings = [*input_scan.findings, *output_scan.findings]
+
+    await components.audit_store.record(
+        AuditWriteEntry(
+            audit_id=decision.audit_id,
+            session_id=session_id,
+            agent_id=principal.agent_id,
+            tool=tool_def.qualified_name,
+            decision=decision.decision,
+            rule_id=decision.rule_id,
+            reason=decision.reason,
+            matched_path=decision.matched_path,
+            policy_version=decision.policy_version,
+            args_hash=args_hash,
+            args_redacted=redacted_args_for_audit,
+            findings=combined_findings,
+            taint_after=updated_taint,
+            latency_us=_elapsed_gateway_us(start_ns, downstream_ns),
+        )
     )
 
     invoke_resp = InvokeResponse(

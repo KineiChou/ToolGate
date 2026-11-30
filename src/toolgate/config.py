@@ -32,6 +32,16 @@ class GatewaySettings(BaseSettings):
         min_length=1,
         validation_alias="DATABASE_URL",
     )
+    audit_database_url: str = Field(
+        default="postgresql+asyncpg://toolgate_auditor:change-me-auditor@localhost:5432/toolgate",
+        min_length=1,
+        validation_alias="AUDIT_DATABASE_URL",
+    )
+    toolgate_audit_key: str = Field(
+        default="dev-audit-key-replace-me",
+        min_length=1,
+        validation_alias="TOOLGATE_AUDIT_KEY",
+    )
     db_pool_size: int = Field(default=5, ge=1, le=100, validation_alias="DB_POOL_SIZE")
     db_max_overflow: int = Field(default=10, ge=0, le=100, validation_alias="DB_MAX_OVERFLOW")
 

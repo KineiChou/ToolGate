@@ -9,6 +9,7 @@ from typing import cast
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from toolgate.audit import AuditStore, InMemoryAuditStore, PostgresAuditStore
 from toolgate.auth import (
     Authenticator,
     PostgresApiKeyAuthenticator,
@@ -49,7 +50,9 @@ class GatewayComponents:
     taint_store: SessionTaintStore = field(default_factory=InMemorySessionTaintStore)
     quota_store: QuotaStore = field(default_factory=InMemoryQuotaStore)
     idempotency_store: IdempotencyStore = field(default_factory=InMemoryIdempotencyStore)
+    audit_store: AuditStore = field(default_factory=InMemoryAuditStore)
     db_engine: AsyncEngine | None = None
+    audit_db_engine: AsyncEngine | None = None
     db_ready_probe: Callable[[], Awaitable[bool]] | None = None
 
     async def check_ready(self) -> bool:
@@ -69,12 +72,19 @@ class GatewayComponents:
             await self.policy_evaluator.aclose()
         if self.db_engine is not None:
             await self.db_engine.dispose()
+        if self.audit_db_engine is not None:
+            await self.audit_db_engine.dispose()
 
 
 def build_default_components(settings: GatewaySettings) -> GatewayComponents:
     """Construct PostgreSQL + OPA sidecar GatewayComponents from runtime settings."""
     engine = create_db_engine(
         settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
+    audit_engine = create_db_engine(
+        settings.audit_database_url,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
     )
@@ -98,7 +108,9 @@ def build_default_components(settings: GatewaySettings) -> GatewayComponents:
             max_high_risk_calls=settings.max_high_risk_calls_per_session,
         ),
         idempotency_store=PostgresIdempotencyStore(engine),
+        audit_store=PostgresAuditStore(writer_engine=engine, reader_engine=audit_engine),
         db_engine=engine,
+        audit_db_engine=audit_engine,
     )
 
 
