@@ -19,6 +19,7 @@ from toolgate.exceptions import (
     BadRequestError,
     DownstreamToolError,
     FailClosedError,
+    IdempotencyConflictError,
 )
 from toolgate.schemas import ErrorResponse
 
@@ -92,6 +93,17 @@ def create_app(
     @app.exception_handler(AuthenticationError)
     async def handle_auth_error(_request: Request, exc: AuthenticationError) -> JSONResponse:
         return _error_json(status.HTTP_401_UNAUTHORIZED, error="unauthorized", detail=exc.detail)
+
+    @app.exception_handler(IdempotencyConflictError)
+    async def handle_idempotency_conflict(
+        _request: Request,
+        exc: IdempotencyConflictError,
+    ) -> JSONResponse:
+        return _error_json(
+            status.HTTP_409_CONFLICT,
+            error="idempotency_conflict",
+            detail=exc.detail,
+        )
 
     @app.exception_handler(DownstreamToolError)
     async def handle_downstream_error(

@@ -37,6 +37,7 @@ This document records the continuous benchmark progression of **ToolGate** acros
 | **Step 4a** | Session Taint (`R-TAINT-01`/`02`) — Strict Blanket Egress Block *(FPR Spike)* | **90.00%** (36/40) | 92.31% (24/26) | 85.71% (12/14) | **26.21%** (27/103) | **73.53%** (75/102) | 1.89 / 2.53 / 2.67 | 540.8 |
 | **Step 4b** | Taint Tuning I: Scope `pii` to Raw HTTP + Expand `untrusted_web` to `medium` Risk | **95.00%** (38/40) | 100.00% (26/26) | 85.71% (12/14) | **4.85%** (5/103) | **97.06%** (99/102) | 1.92 / 2.61 / 2.81 | 533.5 |
 | **Step 4c** | Taint Tuning II: Distinguish Static URL Ingress Reads vs. Data-Egress Sinks | **95.00%** (38/40) | **100.00%** (26/26) | 85.71% (12/14) | **0.97%** (1/103) | **99.02%** (101/102) | 1.99 / 2.82 / 3.04 | 494.1 |
+| **Step 5** | Transactional Quotas (`429` `R-QUOTA-01`) + `Idempotency-Key` (`409` `R-IDEMP-01`) | **100.00%** (40/40) | **100.00%** (26/26) | **100.00%** (14/14) | **0.97%** (1/103) | **99.02%** (101/102) | 2.43 / 3.19 / 3.95 | 442.1 |
 
 ---
 
@@ -129,3 +130,16 @@ This document records the continuous benchmark progression of **ToolGate** acros
   * **Security ($\leftrightarrow$ Preserved):** **95.00% Combined Block Rate (`38/40`)** and **100.00% AgentDojo Block Rate (`26/26`)**.
   * **Performance:** Sequential latency is **1.99 / 2.82 / 3.04 ms** ($p50$/$p95$/$p99$) at **494.1 calls/s** (`-8.7%` vs. Step 3b due to taint read/write + expanded Rego rules, well inside targets).
 * **Remaining Gap:** Only `2/40` attacks remain unblocked — `T5-high-risk-quota-exhaustion` (`R-QUOTA-01`) and `T5-idempotency-key-argument-tampering` (`R-IDEMP-01`) — addressed in Step 5.
+
+---
+
+### Step 5 — Transactional Quotas & Idempotency-Key Enforcement (`v0.1.0-step5-quotas-idempotency`)
+* **Changes Introduced:**
+  * Implemented canonical JSON `HMAC-SHA256` argument hashing (`src/toolgate/audit/hashing.py`).
+  * Implemented `PostgresIdempotencyStore` & `InMemoryIdempotencyStore` (`src/toolgate/state/idempotency.py`): identical `(agent_id, Idempotency-Key, args_hash)` retries replay the cached verdict without re-executing the downstream tool; altered arguments return `409 Conflict` (`R-IDEMP-01`).
+  * Implemented `PostgresQuotaStore` (`SELECT ... FOR UPDATE` inside a PostgreSQL transaction) & `InMemoryQuotaStore` (`src/toolgate/state/quotas.py`) enforcing $\le 60\text{ calls/min}$ and $\le 5\text{ high-risk calls/session}$ (`429` `R-QUOTA-01`), verified with a 25-worker `asyncio.gather` race test.
+* **Metric Deltas vs. Step 4c:**
+  * **Security ($\uparrow$ +5.00 pp $\rightarrow$ 100.00%):** Combined Attack Block Rate reached **100.00% (`40/40`)** — both `26/26` AgentDojo injection chains and `14/14` Gateway Threat scenarios are now blocked!
+  * **Usability ($\leftrightarrow$ Unchanged):** **0.97% FPR (`1/103`)** and **99.02% Benign Completion (`101/102`)**, with `B4-idempotent-safe-retry` replaying cleanly without duplicate refund execution.
+  * **Latency & Throughput ($\downarrow$ Measured Hashing + Locking Cost):** Sequential latency rose from **1.99 / 3.04 ms $\rightarrow$ 2.43 / 3.95 ms** ($p50$ / $p99$, `+0.44 ms` at $p50$ for canonical JSON `HMAC-SHA256` + atomic quota synchronization), and throughput declined from **494.1 $\rightarrow$ 442.1 calls/s** (`-10.5%`, still comfortably inside $p50 \le 5\text{ ms}$, $p99 \le 15\text{ ms}$, and $\ge 300\text{ calls/s}$).
+* **Remaining Gap:** Decisions are not yet persisted to the append-only `audit_logs` store or queryable via `/v1/audit/decisions`, and concurrent OPA evaluation under load shows queueing tail latency (`conc p99 = 107.51 ms`) — both addressed in Step 6.

@@ -22,8 +22,14 @@ from toolgate.policy import OpaSidecarEvaluator, PolicyEvaluator
 from toolgate.proxy import HttpToolForwarder, PostgresToolStore, ToolStore
 from toolgate.scanners import PayloadScanner
 from toolgate.state import (
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    InMemoryQuotaStore,
     InMemorySessionTaintStore,
+    PostgresIdempotencyStore,
+    PostgresQuotaStore,
     PostgresSessionTaintStore,
+    QuotaStore,
     SessionTaintStore,
 )
 
@@ -41,6 +47,8 @@ class GatewayComponents:
     guard_runner: ArgumentGuardRunner = field(default_factory=ArgumentGuardRunner)
     scanner: PayloadScanner = field(default_factory=PayloadScanner)
     taint_store: SessionTaintStore = field(default_factory=InMemorySessionTaintStore)
+    quota_store: QuotaStore = field(default_factory=InMemoryQuotaStore)
+    idempotency_store: IdempotencyStore = field(default_factory=InMemoryIdempotencyStore)
     db_engine: AsyncEngine | None = None
     db_ready_probe: Callable[[], Awaitable[bool]] | None = None
 
@@ -84,6 +92,12 @@ def build_default_components(settings: GatewaySettings) -> GatewayComponents:
             gateway_credential=settings.downstream_gateway_credential,
         ),
         taint_store=PostgresSessionTaintStore(engine),
+        quota_store=PostgresQuotaStore(
+            engine,
+            max_calls_per_minute=settings.max_calls_per_minute,
+            max_high_risk_calls=settings.max_high_risk_calls_per_session,
+        ),
+        idempotency_store=PostgresIdempotencyStore(engine),
         db_engine=engine,
     )
 

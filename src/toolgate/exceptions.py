@@ -34,6 +34,19 @@ class SessionBindingViolationError(ToolGateError):
         self.reason = detail
 
 
+class IdempotencyConflictError(ToolGateError):
+    """409 Conflict when an Idempotency-Key is reused with altered arguments (R-IDEMP-01)."""
+
+    def __init__(self, idempotency_key: str) -> None:
+        detail = (
+            f"Idempotency-Key '{idempotency_key}' was already used with different arguments "
+            "(rule R-IDEMP-01)"
+        )
+        super().__init__(detail)
+        self.idempotency_key = idempotency_key
+        self.detail = detail
+
+
 class DownstreamToolError(ToolGateError):
     """502 Bad Gateway when an allowed call fails at the downstream tool."""
 

@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 
 from toolgate.api.deps import GatewayComponents, get_components
-from toolgate.audit.ids import generate_audit_id
+from toolgate.audit import compute_args_hash, generate_audit_id
 from toolgate.auth import AgentPrincipal
 from toolgate.exceptions import BadRequestError, FailClosedError, SessionBindingViolationError
 from toolgate.policy import (
@@ -92,8 +92,19 @@ async def invoke_tool(
         )
 
     cleaned_idempotency_key = _normalize_idempotency_key(idempotency_key)
+    args_hash = compute_args_hash(payload.args, secret=components.settings.args_hmac_secret)
 
-    # 2. Resolve registered tool metadata from PostgreSQL; unknown tools default to deny.
+    # 2. Check Idempotency-Key replay / argument mismatch (DESIGN.md Step 2, R-IDEMP-01).
+    if cleaned_idempotency_key is not None:
+        cached = await components.idempotency_store.check_or_replay(
+            agent_id=principal.agent_id,
+            idempotency_key=cleaned_idempotency_key,
+            args_hash=args_hash,
+        )
+        if cached is not None:
+            return JSONResponse(status_code=cached.status_code, content=cached.response_body)
+
+    # 3. Resolve registered tool metadata from PostgreSQL; unknown tools default to deny.
     tool_def = await components.tool_store.get_tool(server, tool)
     if tool_def is None:
         deny = DenyResponse(
@@ -154,12 +165,39 @@ async def invoke_tool(
                 "Gateway could not evaluate policy; call denied (fail closed)"
             ) from exc
 
-    # 4. Enforce decision.
+    # 4. Enforce policy decision & atomic per-session quotas (R-QUOTA-01).
     if decision.decision == DecisionType.DENY:
         deny = DenyResponse(error="denied_by_policy", decision=decision)
+        deny_body = deny.model_dump(mode="json")
+        if cleaned_idempotency_key is not None:
+            await components.idempotency_store.save_response(
+                agent_id=principal.agent_id,
+                idempotency_key=cleaned_idempotency_key,
+                args_hash=args_hash,
+                audit_id=decision.audit_id,
+                status_code=status.HTTP_403_FORBIDDEN,
+                response_body=deny_body,
+            )
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content=deny_body)
+
+    quota_verdict = await components.quota_store.check_and_increment(
+        session_id=session_id,
+        agent_id=principal.agent_id,
+        is_high_risk=(tool_def.risk == RiskLevel.HIGH),
+    )
+    if not quota_verdict.allowed:
+        quota_decision = Decision(
+            decision=DecisionType.DENY,
+            rule_id="R-QUOTA-01",
+            reason=quota_verdict.reason or "session quota exceeded",
+            matched_path=None,
+            policy_version=policy_version,
+            audit_id=audit_id,
+        )
+        quota_deny = DenyResponse(error="quota_exceeded", decision=quota_decision)
         return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content=deny.model_dump(mode="json"),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content=quota_deny.model_dump(mode="json"),
         )
 
     # 5. Forward allowed/redacted call to downstream HTTP tool & scan/redact output.
@@ -184,9 +222,20 @@ async def invoke_tool(
         output_scan.taint_labels,
     )
 
-    return InvokeResponse(
+    invoke_resp = InvokeResponse(
         result=safe_result,
         decision=decision,
         output_findings=output_scan.findings,
         session_taint=updated_taint,
     )
+    if cleaned_idempotency_key is not None:
+        await components.idempotency_store.save_response(
+            agent_id=principal.agent_id,
+            idempotency_key=cleaned_idempotency_key,
+            args_hash=args_hash,
+            audit_id=decision.audit_id,
+            status_code=status.HTTP_200_OK,
+            response_body=invoke_resp.model_dump(mode="json"),
+        )
+
+    return invoke_resp

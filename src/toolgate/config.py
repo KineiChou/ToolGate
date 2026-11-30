@@ -40,6 +40,23 @@ class GatewaySettings(BaseSettings):
         min_length=1,
         validation_alias="DOWNSTREAM_GATEWAY_CREDENTIAL",
     )
+    args_hmac_secret: str = Field(
+        default="dev-only-hmac-secret-replace-me",
+        min_length=1,
+        validation_alias="ARGS_HMAC_SECRET",
+    )
+    max_calls_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=10000,
+        validation_alias="MAX_CALLS_PER_MINUTE",
+    )
+    max_high_risk_calls_per_session: int = Field(
+        default=5,
+        ge=1,
+        le=1000,
+        validation_alias="MAX_HIGH_RISK_CALLS_PER_SESSION",
+    )
     downstream_default_timeout_ms: int = Field(
         default=5000,
         ge=50,
